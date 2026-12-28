@@ -10,6 +10,10 @@
                                            compare the draft with every policy (--skip FILE leaves one out)
   python3 check.py diagram [FILE ...]      draw each policy (or the files named) as a flow of its steps and a
                                            table of its other rules, with the paths it leaves unfinished
+  python3 check.py roles [NAME]            gather every step and rule under the role or team it names, across
+                                           all policies, through the shared dictionary (run `names` first)
+  python3 check.py refresh                 after a policy changes: names, conflicts, diagram and roles in one
+                                           go, then what is different from the run before
 
 Add --sample to use the made-up policies in sample/. Needs only Python 3.9+ and a signed-in `claude` command.
 Every model reply is kept in results/cache, so an interrupted run picks up where it stopped.
@@ -311,6 +315,7 @@ def questions_md(qs):
     out = ['# Questions about names', '', f"{len(left)} of {len(qs)} open."+(' Answer with `python3 check.py answer NUMBER same|a-in-b|b-in-a|different|unsure`.' if left else ''), '']
     for q in left: out += [f"## {q['n']}. Is A, \"{' / '.join(q['a'])}\", the same as B, \"{' / '.join(q['b'])}\"?", '', *(['- You answered: not sure'] if q['answer'] else []), f"- A, in {q['a_says']}", f"- B, in {q['b_says']}", f"- Best guess: {q['guess']}. {q['why']}", '']
     return '\n'.join(out)
+slug = lambda name: re.sub(r'[^\w.-]+', '-', str(Path(name).with_suffix('')))
 def plural(n, word): return f"{n} {word}{'' if n == 1 else 's'}"
 
 # ---------- interview drafts ----------
@@ -357,7 +362,7 @@ def with_draft(d, answers, name, text):
 DRAW = """Below is one page of a company's policies. Plan a drawing of it, using only what the page says.
 
 - flows: one for each process on the page whose steps happen in an order. If the page has no such process, return no flows.
-  - nodes: `kind` is start (what sets the process off), step (someone does something), decision (a question with more than one answer) or end (how it finishes). `text`: who does what, in a few plain words. `words`: the sentence or part of a sentence of the page that the node rests on, copied exactly.
+  - nodes: `kind` is start (what sets the process off), step (someone does something), decision (a question with more than one answer) or end (how it finishes). `text`: who does what, in a few plain words. `who`: the team or role that does it or decides it, named as the page names them; empty when the page does not say who. `words`: the sentence or part of a sentence of the page that the node rests on, copied exactly.
   - edges: `from` one node id `to` the next, only where the page gives that order or that branch. `label`: the answer on the way out of a decision ("Yes", "No", "over $500"), otherwise empty.
   - gaps: places where the page opens a path and does not finish it. At each step and decision ask: what if it is refused, the answer is no, nobody replies, the limit is passed, the deadline is missed? Where the page does not say what happens next, and a person following the page would be stuck, add a gap: `after` is the node id, `label` the case in one to three words ("refuses", "no reply"), `question` what the page leaves out, as one short question. No more than one gap for a node. Do not add a gap that the page answers anywhere.
 - rules: each rule on the page that is not a step of a flow. `who`: who it applies to, as the page names them. `verb`: must, must not, should or may, as strong as the page makes it and no stronger; or does, when the page only states what someone does or is responsible for. `what`: what they do, briefly. `limit`: the amount, deadline or condition, or empty. `words`: the words of the page, copied exactly. `open`: only when the rule names a limit, a deadline, an approval or a condition, and the page nowhere says what happens on the other side of it (over the limit, after the deadline, approval refused, condition not met): that missing answer as one short question. Otherwise empty.
@@ -369,10 +374,10 @@ PAGE {doc}
 {page}"""
 RED = '#d93f33'
 plain = lambda s: norm(s.replace('_', ' '))
-rule_said = lambda r: ' '.join([r['who']]+[r['verb']]*(r['verb'] != 'does')+[r['what'][:1].lower()+r['what'][1:]])
+rule_said = lambda r: ' '.join([r['who'].strip() or 'Someone']+[r['verb']]*(r['verb'] != 'does')+[r['what'][:1].lower()+r['what'][1:]])
 
 def draw_schema():
-    node = obj(id=STR, kind=enum('start', 'step', 'decision', 'end'), text=STR, words=STR)
+    node = obj(id=STR, kind=enum('start', 'step', 'decision', 'end'), text=STR, who=STR, words=STR)
     flow = obj(title=STR, nodes=arr(node), edges=arr(obj(**{'from': STR, 'to': STR, 'label': STR})), gaps=arr(obj(after=STR, label=STR, question=STR)))
     return obj(flows=arr(flow), rules=arr(obj(who=STR, verb=enum('must', 'must not', 'should', 'may', 'does'), what=STR, limit=STR, words=STR, open=STR)))
 
@@ -458,9 +463,10 @@ table {{ border-collapse: collapse; background: #fff; }} th, td {{ border: 1px s
 <p class="offline">The drawing could not be loaded, so its text is shown in its place. It needs internet access to cdn.jsdelivr.net. The same drawing is in the .md file next to this one.</p>
 {body}
 </main>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
-<script>if (window.mermaid) mermaid.initialize({{startOnLoad: true, securityLevel: 'strict', theme: 'neutral'}}); else document.body.classList.add('nodraw');</script>
-</body></html>
+{script}</body></html>
+"""
+SCRIPT = """<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>if (window.mermaid) mermaid.initialize({startOnLoad: true, securityLevel: 'strict', theme: 'neutral'}); else document.body.classList.add('nodraw');</script>
 """
 
 def as_html(blocks):
@@ -470,16 +476,88 @@ def as_html(blocks):
         elif kind == 'mermaid': out.append(f'<pre class="mermaid">{e(v[0])}</pre>')
         elif kind == 'ul': out.append('<ul>'+''.join(f'<li>{e(i)}</li>' for i in v[0])+'</ul>')
         else: out.append('<div class="wide"><table><tr>'+''.join(f'<th>{e(h)}</th>' for h in v[0])+'</tr>'+''.join('<tr>'+''.join(f'<td>{e(c)}</td>' for c in r)+'</tr>' for r in v[1])+'</table></div>')
-    return PAGE.format(title=e(blocks[0][1]), body='\n'.join(out))
+    return PAGE.format(title=e(blocks[0][1]), body='\n'.join(out), script=SCRIPT*any(k == 'mermaid' for k, *_ in blocks))
+
+async def plan(claude, name, page): return name, page, await claude.ask(DRAW.format(doc=name, page=page), draw_schema(), lambda x: draw_errors(x, page))
+
+# ---------- roles ----------
+
+stem = lambda s: ' '.join(w[:-1] if len(w) > 3 and w.endswith('s') else w for w in norm(s).split())
+
+PLACE = """Below is one page of a company's policies, the teams and roles that a shared dictionary found on it, and lines taken from the page. Each line gives in `who` the one that does it or decides it, where the page says.
+
+For each line, give the numbers of the teams and roles that it is for. Rules:
+- Give a number only when the line is for that team or role itself: "the requester's manager" is the manager, not the requester, and "GitLab issues" is not GitLab.
+- Where `who` names several ("the manager and Finance"), give each.
+- "You" or "we", or an instruction with no `who`, is for the team or role that the page is written to, but only when the page makes plain who that is.
+- When the line is about a thing and not a team or role, or about none of those listed, or you are not sure, give no numbers.
+
+TEAMS AND ROLES
+{names}
+
+LINES
+{lines}
+
+PAGE {doc}
+
+{page}"""
+INT = {'type': 'integer'}
+
+async def placed(claude, doc, page, x, people):
+    """The steps and rules of one page, each with the dictionary entries it is for. A model reads who each line is for; code only checks the numbers."""
+    its = [{'doc': doc, 'kind': r['verb'], 'what': r['what'], 'limit': r['limit'], 'open': r['open'], 'words': r['words'], 'who': r['who'].strip()} for r in x['rules']]
+    for f in x['flows']:
+        gap = {g['after']: g['question'] for g in f['gaps']}
+        its += [{'doc': doc, 'kind': 'decides' if n['kind'] == 'decision' else 'step', 'what': n['text'], 'limit': '', 'open': gap.get(n['id'], ''), 'words': n['words'], 'who': n['who'].strip()}
+            for n in f['nodes'] if n['who'].strip() or n['kind'] in ('step', 'decision')]
+    here = [(i, sorted({n['name'] for n in e['names'] if n['doc'] == doc}, key=str.lower)) for i, e in enumerate(people)]; here = [(i, ns) for i, ns in here if ns]
+    if not its or not here: return [(t, []) for t in its]
+    def check(r):
+        if sorted(l['line'] for l in r['lines']) != list(range(1, len(its)+1)): return f'give each line once, numbered 1 to {len(its)}'
+        if any(not 1 <= k <= len(here) for l in r['lines'] for k in l['names']): return f'the teams and roles are numbered 1 to {len(here)}'
+    r = await claude.ask(PLACE.format(doc=doc, page=page, names='\n'.join(f"{k}. {' / '.join(ns)}" for k, (_, ns) in enumerate(here, 1)),
+        lines='\n'.join(f"{k}. who: {t['who'] or '(not said)'} | {t['kind']} | {t['what']} | from: {t['words']}" for k, t in enumerate(its, 1))), obj(lines=arr(obj(line=INT, names=arr(INT)))), check)
+    got = {l['line']: list(dict.fromkeys(here[k-1][0] for k in l['names'])) for l in r['lines']}
+    return [(t, got[k]) for k, t in enumerate(its, 1)]
+
+def by_role(lines):
+    """Lines under each dictionary entry; those that name someone the dictionary lacks; those that name no one."""
+    held = {}; loose = []; nobody = []
+    for t, mine in lines:
+        for i in mine: held.setdefault(i, []).append(t)
+        if not mine: (loose if t['who'] else nobody).append(t)
+    return held, loose, nobody
+
+def roles_blocks(people, held, loose, nobody, conflicts, only=None):
+    """One heading for each role or team, with what every policy asks of it."""
+    head = ['Policy', 'Step or rule', 'What', 'Limit or condition']; order = lambda its: sorted(its, key=lambda t: (t['doc'].lower(), t['kind'] in ('step', 'decides')))
+    def table(its, who=False):
+        ask = any(t['open'].strip() for t in its)
+        return ('table', ['Who']*who+head+['Not written']*ask, [[t['who']]*who+[t['doc'], t['kind'], t['what'], t['limit']]+[t['open']]*ask for t in order(its)])
+    b = [('h1', 'What applies to each role'), ('p', f"Made by a model from the policies on {time.strftime('%Y-%m-%d')}. Each line is a step or a rule that names the role or team, gathered from every policy through the shared dictionary, "
+        'so a rule written for one name is listed under every name the dictionary joins to it. A rule written for everyone, such as all staff, is listed only under that name. '
+        'A model read each policy and chose who each line is for, so check a line against its policy before relying on it.')]
+    for i, e in sorted(enumerate(people), key=lambda x: x[1]['label'].lower()):
+        if i not in held or (only is not None and i not in only): continue
+        also = sorted({n['name'] for n in e['names']}-{e['label']}, key=str.lower); kids = sorted(k['label'] for k in people if k['parent'] == e['label'])
+        note = ['Also written: '+', '.join(also)+'.']*bool(also)+[f"Part of {e['parent']}: what is listed there may apply here too."]*bool(e['parent'])+['Includes '+', '.join(kids)+', listed under their own headings.']*bool(kids)
+        b += [('h2', e['label'])]+[('p', ' '.join(note))]*bool(note)+[table(held[i])]
+        hit = lambda c, t: any(c[f'page{k}'] == t['doc'] and (plain(t['words']) in plain(c[f'sentence{k}']) or plain(c[f'sentence{k}']) in plain(t['words'])) for k in '12')
+        mine = [c for c in conflicts if any(hit(c, t) for t in held[i])]
+        if mine: b += [('p', 'Likely conflicts in these lines, from the last conflicts check:'), ('ul', [f"{c['page1']}: \"{c['sentence1']}\" against {c['page2']}: \"{c['sentence2']}\"" for c in mine])]
+    if only is None:
+        if loose: b += [('h2', 'Named in a policy, not in the dictionary'), ('p', 'These lines are about a thing, or name someone the shared dictionary does not hold.'), table(loose, True)]
+        if nobody: b += [('h2', 'No one named'), ('p', 'The policy does not say who these are for.'), table(nobody)]
+    return b
 
 # ---------- commands ----------
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts', 'draft', 'diagram')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
+    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts', 'draft', 'diagram', 'roles', 'refresh')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
     ap.add_argument('--policies', type=Path); ap.add_argument('--results', type=Path); ap.add_argument('--skip', action='append', default=[]); a = ap.parse_args()
     src = a.policies or (HERE/'sample'/'policies' if a.sample else HERE/'policies'); res = a.results or (HERE/'results'/'sample' if a.sample else HERE/'results')
-    if a.args and a.command not in ('answer', 'draft', 'diagram'): ap.error(f'{a.command} takes no extra words')
+    if a.args and a.command not in ('answer', 'draft', 'diagram', 'roles'): ap.error(f'{a.command} takes no extra words')
     fa, fd = res/'answers.json', res/'dictionary.json'; answers = read_json(fa, []); t = time.time()
     if a.command == 'answer':
         if len(a.args) not in (2, 3) or a.args[-1] not in ANSWERS: ap.error('answer needs a question number, or two names, and then one of: '+', '.join(ANSWERS))
@@ -495,6 +573,24 @@ async def main():
         for k, v in docs.items(): print(f'{len(v.split()):6d} words  {k}')
         for k, v in unread.items(): print(f'  NOT READ    {k}: {v}')
         print(f'{n} policies, {words} words, {pairs} pairs to read. Rough cost at list prices: '+(f'${c:.0f}.' if (c := COST(n, words)) >= 1 else 'under $1.')); return
+    if a.command == 'refresh':
+        likely = lambda: {(c['page1'], c['sentence1'], c['page2'], c['sentence2']) for c in read_json(res/'conflicts.json', []) if c['votes'] >= 2}
+        drawn = lambda: {p.stem: p.read_text(encoding='utf-8') for p in sorted((res/'diagrams').glob('*.json'))}
+        first = not (res/'conflicts.json').exists(); c0, d0 = likely(), drawn()
+        flags = ['--sample']*a.sample+[x for k, v in (('--policies', a.policies), ('--results', a.results)) if v for x in (k, str(v))]
+        for c in ('names', 'conflicts', 'diagram', 'roles'):
+            print(f'\n===== {c} =====', flush=True)
+            if subprocess.call([sys.executable, str(Path(__file__).resolve()), c, *flags]): sys.exit(f'`{c}` failed, so the refresh stopped. What the earlier steps wrote is kept.')
+        c1, d1 = likely(), drawn(); mine = {slug(k) for k in docs}; old = sorted(k for k in d1 if k not in mine)
+        print('\n===== what is different from the run before =====')
+        if first: print('This was the first run, so there is nothing to compare with.')
+        else:
+            print(f"{plural(len(c1-c0), 'new likely conflict')}, {len(c0-c1)} gone, {len(c1 & c0)} as before.")
+            for tag, cs in (('New', c1-c0), ('Gone', c0-c1)):
+                for p1, s1, p2, s2 in sorted(cs): print(f'- {tag}: {p1}: "{s1}" against {p2}: "{s2}"')
+            changed = sorted(k for k in d1 if k in mine and d1[k] != d0.get(k)); print('Drawings that changed: '+(', '.join(changed) if changed else 'none')+'.')
+        if old: print('Drawings with no policy of that name in the folder (a draft, or a policy that was removed): '+', '.join(old)+'.')
+        print(f'{time.time()-t:.0f} seconds in all.'); return
     if a.command == 'draft':
         if len(a.args) != 1 or not a.args[0].endswith('.md') or not Path(a.args[0]).is_file(): ap.error('draft needs the path of one draft, such as drafts/on-call.md')
         f = Path(a.args[0]); page = f.read_text(encoding='utf-8'); nf = f.with_name(f.stem+'.notes.json')
@@ -525,10 +621,9 @@ async def main():
         want = want or docs
         if not want: sys.exit(f'Found no readable policies in {src}.')
         claude = Claude(res/'cache'); await claude.ready()
-        async def one(name, page): return name, page, await claude.ask(DRAW.format(doc=name, page=page), draw_schema(), lambda x: draw_errors(x, page))
-        for name, page, x in await everything([one(k, v) for k, v in want.items()], 'drawings'):
+        for name, page, x in await everything([plan(claude, k, v) for k, v in want.items()], 'drawings'):
             missing = unshown(page, [i['words'] for i in x['rules']+[n for f in x['flows'] for n in f['nodes']]]); blocks = drawing(name, x, missing)
-            out = res/'diagrams'/re.sub(r'[^\w.-]+', '-', str(Path(name).with_suffix(''))); write(out.with_name(out.name+'.md'), as_md(blocks)); write(out.with_name(out.name+'.html'), as_html(blocks)); write(out.with_name(out.name+'.json'), x)
+            out = res/'diagrams'/slug(name); write(out.with_name(out.name+'.md'), as_md(blocks)); write(out.with_name(out.name+'.html'), as_html(blocks)); write(out.with_name(out.name+'.json'), x)
             gaps = [(f, g) for f in x['flows'] for g in f['gaps']]; ropen = [r for r in x['rules'] if r['open'].strip()]
             print(f"\n{name}: {plural(len(x['flows']), 'flow')}, {sum(len(f['nodes']) for f in x['flows'])} boxes, {plural(len(x['rules']), 'rule')}, {plural(len(gaps)+len(ropen), 'unfinished path')}, {plural(len(missing), 'sentence')} not shown. Open {out}.html")
             for f, g in gaps: print(f"- Not written, after \"{next(n['text'] for n in f['nodes'] if n['id'] == g['after'])}\": {g['question']}")
@@ -538,11 +633,23 @@ async def main():
         print(f'\n{time.time()-t:.0f} seconds, ${claude.cost:.2f} at list prices.'); return
     if n < 2: sys.exit(f'Found {n} readable policies in {src}; at least two are needed.')
     claude = Claude(res/'cache'); mark = hashlib.sha256(json.dumps([MODEL, docs]).encode()).hexdigest(); d = read_json(fd, None)
-    if a.command == 'conflicts' and (not d or d['policies'] != mark): sys.exit('The policies are new or have changed. Run `names` first.')
-    if a.command == 'conflicts' or not d or d['policies'] != mark: await claude.ready()
+    if a.command in ('conflicts', 'roles') and (not d or d['policies'] != mark): sys.exit('The policies are new or have changed. Run `names` first.')
+    if a.command in ('conflicts', 'roles') or not d or d['policies'] != mark: await claude.ready()
     if not d or d['policies'] != mark: d = {'policies': mark, **await build_names(claude, docs, answers)}; write(fd, d)
     d = apply(d, answers); write(res/'dictionary.md', dictionary_md(d, answers)); write(res/'questions.md', questions_md(d['questions']))
-    if a.command == 'names':
+    if a.command == 'roles':
+        people = [e for e in d['entries'] if any(n['kind'] in ('team', 'role') for n in e['names'])]
+        plans = await everything([plan(claude, k, v) for k, v in docs.items()], 'readings')
+        held, loose, nobody = by_role([l for ls in await everything([placed(claude, k, v, x, people) for k, v, x in plans], 'role readings') for l in ls]); found = [c for c in read_json(res/'conflicts.json', []) if c['votes'] >= 2]
+        blocks = roles_blocks(people, held, loose, nobody, found); write(res/'roles.md', as_md(blocks)); write(res/'roles.html', as_html(blocks))
+        write(res/'roles.json', {'roles': [{'label': people[i]['label'], 'lines': its} for i, its in held.items()], 'not_in_dictionary': loose, 'no_one_named': nobody})
+        if a.args:
+            want = stem(' '.join(a.args)); only = {i for i, e in enumerate(people) if i in held and any(want in stem(x) for x in [e['label']]+[n['name'] for n in e['names']])}
+            if not only: sys.exit(f'No role or team like "{" ".join(a.args)}" has a step or a rule. Those that do: '+', '.join(sorted(people[i]['label'] for i in held)))
+            print(as_md(roles_blocks(people, held, loose, nobody, found, only)[2:]))
+        total = sum(len(v) for v in held.values())
+        print(f"{len(held)} roles and teams have a step or a rule, {total} lines in all. {len(loose)} lines name someone the dictionary lacks, and {len(nobody)} name no one. Open {res/'roles.html'}")
+    elif a.command == 'names':
         print(questions_md(d['questions'])); joined = [sorted({x['name'] for x in e['names']}) for e in d['entries'] if len({norm(x['name']) for x in e['names']}) > 1]
         print('Joined, one line per thing:\n'+'\n'.join('- '+' = '.join(j) for j in joined) if joined else 'No names were joined.')
     else:

@@ -28,4 +28,4 @@ Draw what a policy says, and show where it stops short. Write to the person in p
 
 - Change the policy, or settle an unfinished path yourself. For an interview draft, you may add an unfinished path to its "Still open" section if the person asks.
 - Edit a drawing by hand. If a box or arrow is wrong, show the person the sentence it came from. A wrong arrow often means the sentence can be read two ways, and the fix belongs in the policy.
-- Call a policy complete because its drawing has no dashed boxes. In tests the tool found 7 to 10 of the 17 gaps planted for it.
+- Call a policy complete because its drawing has no dashed boxes. In tests the tool found 6 to 10 of the 17 gaps planted for it.
