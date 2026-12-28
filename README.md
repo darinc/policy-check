@@ -1,6 +1,6 @@
 # Policy check
 
-Reads a folder of company policies, interviews you to write one, or draws one. It finds:
+Reads a folder of company policies, interviews you to write one, draws one, or lists what they ask of each role. It finds:
 
 - **Names that may mean the same thing,** such as one team called two different things. You answer a short list of questions, once.
 - **Rules that conflict,** with both sentences quoted side by side.
@@ -32,6 +32,18 @@ Type `/ws-diagram on-call.md`, or `/ws-diagram all`. For each policy you get `re
 
 About 10 cents and a few seconds for a page of 500 words.
 
+## See what applies to one role
+
+Type `/ws-role on-call engineer`. You get every step and rule that the policies give that role, from all of them at once, with the policy each came from, its limit, any likely conflict among them, and the cases the policy leaves unwritten. Every role and team is in `results/roles.html`.
+
+- **It uses the shared dictionary,** so a rule written for the "platform team" is also listed for the "infrastructure group" once you have said they are the same. Run `/ws-check-policies` first.
+- **A line is listed under who does it,** not under who is asked to approve it.
+- **Steps and rules where the policy names no one** are listed at the end.
+
+## After a policy changes
+
+Type `/ws-refresh`. It rebuilds the dictionary, the conflict report, the drawings and the role page, then says what is different: conflicts that are new, conflicts that are gone, and drawings that changed. Work on policies that did not change is kept, so this costs far less than the first run.
+
 ## Where the text goes
 
 The policies are sent to Claude, through the account Claude Code is signed in to, and nowhere else. Git ignores `policies/`, `drafts/` and `results/`. Check that your employer allows this use.
@@ -40,7 +52,8 @@ The policies are sent to Claude, through the account Claude Code is signed in to
 
 - It does not look for contradictions inside one policy, missing steps, or rules that are wrong.
 - The interview can miss gaps. In eight mock interviews it invented nothing and kept every fact, but about one in six of the gaps and extra details planted for it to find never reached the page. Have a second person who does the work read the draft.
-- The drawing can be wrong or incomplete. The tool checks each box and rule against the policy's words, but the arrows are a model's reading. On 20 public policy pages, a second reading by a model judged 4 of 629 boxes, arrows and rules wrong (all four were arrows), 2 of 70 unfinished paths wrongly raised, and 6 steps or rules left out. Of 17 gaps planted by deleting a sentence, it flagged 7 in one run and 10 in another, so a drawing with no dashed boxes does not show that the policy is complete.
+- The drawing can be wrong or incomplete. The tool checks each box and rule against the policy's words, but the arrows are a model's reading. On 20 public policy pages, a second reading by a model judged 2 to 4 of about 630 boxes, arrows and rules wrong (nearly all arrows), 2 of about 70 unfinished paths wrongly raised, and 6 or 7 steps or rules left out. Of 17 gaps planted by deleting a sentence, it flagged 6, 7 and 10 in three runs, so a drawing with no dashed boxes does not show that the policy is complete.
+- The role page can leave lines out. On the same 20 pages a second reading by a model judged none of 306 lines to be under the wrong role, and 23 lines to belong under a role they were not listed for. About a third of the 407 steps and rules were under no role, because the policy names no one or the line is about a thing.
 - It can miss conflicts. In tests with 24 planted conflicts it found 22 or 23, with no false alarms on 12 harmless restatements. Real conflicts are probably harder.
 - A model does the reading. Check each quote in its policy before acting on it.
 
