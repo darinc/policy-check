@@ -1,6 +1,8 @@
-# Policies and results never go into git.
+# Policies, drafts and results never go into git.
 /policies/*
 !/policies/README.md
+/drafts/*
+!/drafts/README.md
 /results/*
 !/results/README.md
 __pycache__/

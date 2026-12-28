@@ -6,6 +6,8 @@
   python3 check.py answer 3 same           answer question 3: same | a-in-b | b-in-a | different | unsure
   python3 check.py answer "IT" "Help desk" different    settle any two names, asked or not
   python3 check.py conflicts               read every pair of policies and write results/report.md
+  python3 check.py draft drafts/NAME.md    check that every line of an interview draft has a source, then
+                                           compare the draft with every policy (--skip FILE leaves one out)
 
 Add --sample to use the made-up policies in sample/. Needs only Python 3.9+ and a signed-in `claude` command.
 Every model reply is kept in results/cache, so an interrupted run picks up where it stopped.
@@ -273,7 +275,7 @@ def context(page, quote, n=700):
     m = re.search(r'\W+'.join(map(re.escape, re.findall(r'\w+', quote)[:12])), page, re.I); i = m.start() if m else 0
     return page[max(0, i-n):i+len(quote)+n]
 
-async def find_conflicts(claude, docs, d, answers):
+async def find_conflicts(claude, docs, d, answers, pairs):
     async def pair(p, q):
         known = known_for(d, answers, p, q); known = 'Known from the company dictionary:\n'+'\n'.join('- '+k for k in known)+'\n\n' if known else ''
         def check(x):
@@ -288,7 +290,7 @@ async def find_conflicts(claude, docs, d, answers):
             return {**c, 'votes': yes, 'explain': next(r['explain'] for r in v if r['conflict'] == (yes >= 2))}
         seen = {(norm(c['sentence1']), norm(c['sentence2'])): c for c in x['conflicts']}
         return await asyncio.gather(*[reread(c) for c in seen.values()])
-    got = await everything([pair(p, q) for p, q in itertools.combinations(docs, 2)], 'pair readings')
+    got = await everything([pair(p, q) for p, q in pairs], 'pair readings')
     return sorted((c for g in got for c in g), key=lambda c: (-c['votes'], c['page1'], c['page2']))
 
 def report_md(docs, unread, d, found):
@@ -309,14 +311,53 @@ def questions_md(qs):
     return '\n'.join(out)
 def plural(n, word): return f"{n} {word}{'' if n == 1 else 's'}"
 
+# ---------- interview drafts ----------
+
+TODAY, DIFFERS = 'what happens today', 'where this differs from the written policy'
+SECTIONS = (TODAY, DIFFERS, 'still open', 'not asked yet', 'conflicts with another policy')
+
+def sections(text):
+    out, now = {}, ''
+    for line in text.splitlines():
+        if line.startswith('## '): now = norm(line[3:])
+        elif line.strip(): out.setdefault(now, []).append(re.sub(r'^\s*([-*]|\d+[.)])\s+', '', line).strip())
+    return out
+
+def source_errors(page, notes, folders):
+    """Every line that states what happens must point to words the person said, or to a document they gave."""
+    try: said = {str(a['n']): a['said'] for a in notes['answers']}; lines = [(norm(x['line']), str(x['from']), x['words']) for x in notes['lines']]; notes['situations']
+    except (KeyError, TypeError) as x: return [f'the notes file is missing {x}']
+    out = [f'unknown section: {s}' for s in sections(page) if s and s not in SECTIONS]
+    if TODAY not in sections(page): out.append('there is no "What happens today" section')
+    for line in [l for s in (TODAY, DIFFERS) for l in sections(page).get(s, [])]:
+        mine = [x for x in lines if x[0] == norm(line)]
+        if not mine: out.append(f'no source in the notes for: {line}')
+        for _, src, words in mine:
+            text = said.get(src)
+            if text is None:
+                f = next((d/src for d in folders if '..' not in src and (d/src).is_file()), None)
+                if not f: out.append(f'source "{src}" is not an answer number or a file, for: {line}'); continue
+                text = load(f.parent)[0].get(f.name, '')
+            if not norm(words) or norm(words) not in norm(text): out.append(f'"{words}" is not in source {src}, for: {line}')
+    return out
+
+def with_draft(d, answers, name, text):
+    """The dictionary, plus the known names that the draft uses."""
+    has = lambda n: re.search(r'(?<!\w)'+re.escape(n)+r'(?!\w)', text, re.I); page = lambda n: {'name': n, 'doc': name, 'said': '', 'kind': 'team'}
+    E = [{**e, 'names': e['names']+[page(n) for n in sorted({n['name'] for n in e['names']}) if has(n)]} for e in d['entries']]
+    known = {norm(n['name']) for e in E for n in e['names']}
+    for n in {n for x in answers for n in x['a']+x['b']}:
+        if norm(n) not in known and has(n): E.append({'label': n, 'parent': '', 'names': [page(n)]})
+    return apply({'entries': E, 'questions': []}, answers)
+
 # ---------- commands ----------
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
-    ap.add_argument('--policies', type=Path); ap.add_argument('--results', type=Path); a = ap.parse_args()
+    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts', 'draft')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
+    ap.add_argument('--policies', type=Path); ap.add_argument('--results', type=Path); ap.add_argument('--skip', action='append', default=[]); a = ap.parse_args()
     src = a.policies or (HERE/'sample'/'policies' if a.sample else HERE/'policies'); res = a.results or (HERE/'results'/'sample' if a.sample else HERE/'results')
-    if a.args and a.command != 'answer': ap.error(f'{a.command} takes no extra words')
+    if a.args and a.command not in ('answer', 'draft'): ap.error(f'{a.command} takes no extra words')
     fa, fd = res/'answers.json', res/'dictionary.json'; answers = read_json(fa, []); t = time.time()
     if a.command == 'answer':
         if len(a.args) not in (2, 3) or a.args[-1] not in ANSWERS: ap.error('answer needs a question number, or two names, and then one of: '+', '.join(ANSWERS))
@@ -332,6 +373,24 @@ async def main():
         for k, v in docs.items(): print(f'{len(v.split()):6d} words  {k}')
         for k, v in unread.items(): print(f'  NOT READ    {k}: {v}')
         print(f'{n} policies, {words} words, {pairs} pairs to read. Rough cost at list prices: '+(f'${c:.0f}.' if (c := COST(n, words)) >= 1 else 'under $1.')); return
+    if a.command == 'draft':
+        if len(a.args) != 1 or not a.args[0].endswith('.md') or not Path(a.args[0]).is_file(): ap.error('draft needs the path of one draft, such as drafts/on-call.md')
+        f = Path(a.args[0]); page = f.read_text(encoding='utf-8'); nf = f.with_name(f.stem+'.notes.json')
+        try: bad = source_errors(page, json.loads(nf.read_text(encoding='utf-8')), (f.parent, src))
+        except (OSError, ValueError) as x: bad = [f'{nf.name} could not be read: {x}']
+        if bad: sys.exit('Fix these first. Change the page or the notes, never the words the person said:\n'+'\n'.join('- '+b for b in bad))
+        print('Every line has a source.'); odd = [k for k in a.skip if k not in docs]
+        if odd: sys.exit(f'No policy called {odd}. Policies: {list(docs)}')
+        docs = {k: v for k, v in docs.items() if k not in a.skip}; me = 'draft: '+f.stem
+        if not docs: print('There are no other policies to compare it with.'); return
+        text = '# '+f.stem.replace('-', ' ')+'\n\n'+'\n'.join('- '+l for l in sections(page)[TODAY]); claude = Claude(res/'cache'); await claude.ready()
+        found = await find_conflicts(claude, {me: text, **docs}, with_draft(read_json(fd, {'entries': []}), answers, me, text), answers, [(me, k) for k in docs])
+        yes = [c for c in found if c['votes'] >= 2]; print(f"Compared with {plural(len(docs), 'other document')}: {plural(len(yes), 'likely conflict')}.")
+        for c in yes:
+            x, y = (c['sentence1'], (c['page2'], c['sentence2'])) if c['page1'] == me else (c['sentence2'], (c['page1'], c['sentence1']))
+            print(f"\n- Draft: {x}\n- {y[0]}: {y[1]}\n- {c['explain']}")
+        for k, v in unread.items(): print(f'NOT READ {k}: {v}')
+        print(f'{time.time()-t:.0f} seconds, ${claude.cost:.2f} at list prices.'); return
     if n < 2: sys.exit(f'Found {n} readable policies in {src}; at least two are needed.')
     claude = Claude(res/'cache'); mark = hashlib.sha256(json.dumps([MODEL, docs]).encode()).hexdigest(); d = read_json(fd, None)
     if a.command == 'conflicts' and (not d or d['policies'] != mark): sys.exit('The policies are new or have changed. Run `names` first.')
@@ -342,7 +401,7 @@ async def main():
         print(questions_md(d['questions'])); joined = [sorted({x['name'] for x in e['names']}) for e in d['entries'] if len({norm(x['name']) for x in e['names']}) > 1]
         print('Joined, one line per thing:\n'+'\n'.join('- '+' = '.join(j) for j in joined) if joined else 'No names were joined.')
     else:
-        found = await find_conflicts(claude, docs, d, answers); write(res/'conflicts.json', found); write(res/'report.md', report_md(docs, unread, d, found))
+        found = await find_conflicts(claude, docs, d, answers, list(itertools.combinations(docs, 2))); write(res/'conflicts.json', found); write(res/'report.md', report_md(docs, unread, d, found))
         print(f"{plural(sum(c['votes'] >= 2 for c in found), 'likely conflict')}, {sum(c['votes'] < 2 for c in found)} set aside. Report: {res/'report.md'}")
     if unread: print(f'NOT READ ({len(unread)}): '+'; '.join(f'{k} ({v})' for k, v in unread.items()))
     print(f'{time.time()-t:.0f} seconds, ${claude.cost:.2f} at list prices.')

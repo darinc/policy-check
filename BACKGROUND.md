@@ -10,6 +10,8 @@
 
 So this kit keeps the prose as the source, builds the dictionary, and finds conflicts by reading. It leaves the hidden rules out.
 
+**The interview** was tested on eight mock interviews with Claude playing the person (December 2026). No page held an invented line, all facts the person stated were kept, all five planted conflicts were listed, and no interview went past five questions, though some questions had two parts. Of the unprompted facts and unknowns planted for it to find, 33 of 40 reached the page as a fact or an open question. Claude also did the scoring; no real person has been interviewed yet.
+
 **Not known yet:** how it does on real company policies, on far more than 20 pages, or on conflicts messier than single planted sentences. The planted conflicts were written and scored by models; no person checked them.
 
 **Still worth trying:** exact checks for amounts, deadlines and approvers once they translate reliably, and tests that walk a situation through the policies.

@@ -1,6 +1,6 @@
 {
   "permissions": {
-    "allow": ["Bash(python3 check.py *)"],
+    "allow": ["Bash(python3 check.py *)", "Edit(/drafts/**)"],
     "ask": ["Bash(git add *)", "Bash(git commit *)", "Bash(git push *)"]
   }
 }
