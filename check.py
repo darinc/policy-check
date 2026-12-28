@@ -8,11 +8,13 @@
   python3 check.py conflicts               read every pair of policies and write results/report.md
   python3 check.py draft drafts/NAME.md    check that every line of an interview draft has a source, then
                                            compare the draft with every policy (--skip FILE leaves one out)
+  python3 check.py diagram [FILE ...]      draw each policy (or the files named) as a flow of its steps and a
+                                           table of its other rules, with the paths it leaves unfinished
 
 Add --sample to use the made-up policies in sample/. Needs only Python 3.9+ and a signed-in `claude` command.
 Every model reply is kept in results/cache, so an interrupted run picks up where it stopped.
 Settings (environment): POLICY_MODEL, POLICY_PARALLEL, POLICY_CLAUDE_SETTINGS (for example "user")."""
-import argparse, asyncio, hashlib, html.parser, itertools, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
+import argparse, asyncio, hashlib, html.parser, itertools, json, os, re, shutil, subprocess, sys, tempfile, textwrap, time, zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -350,14 +352,134 @@ def with_draft(d, answers, name, text):
         if norm(n) not in known and has(n): E.append({'label': n, 'parent': '', 'names': [page(n)]})
     return apply({'entries': E, 'questions': []}, answers)
 
+# ---------- drawings ----------
+
+DRAW = """Below is one page of a company's policies. Plan a drawing of it, using only what the page says.
+
+- flows: one for each process on the page whose steps happen in an order. If the page has no such process, return no flows.
+  - nodes: `kind` is start (what sets the process off), step (someone does something), decision (a question with more than one answer) or end (how it finishes). `text`: who does what, in a few plain words. `words`: the sentence or part of a sentence of the page that the node rests on, copied exactly.
+  - edges: `from` one node id `to` the next, only where the page gives that order or that branch. `label`: the answer on the way out of a decision ("Yes", "No", "over $500"), otherwise empty.
+  - gaps: places where the page opens a path and does not finish it. At each step and decision ask: what if it is refused, the answer is no, nobody replies, the limit is passed, the deadline is missed? Where the page does not say what happens next, and a person following the page would be stuck, add a gap: `after` is the node id, `label` the case in one to three words ("refuses", "no reply"), `question` what the page leaves out, as one short question. No more than one gap for a node. Do not add a gap that the page answers anywhere.
+- rules: each rule on the page that is not a step of a flow. `who`: who it applies to, as the page names them. `verb`: must, must not, should or may, as strong as the page makes it and no stronger; or does, when the page only states what someone does or is responsible for. `what`: what they do, briefly. `limit`: the amount, deadline or condition, or empty. `words`: the words of the page, copied exactly. `open`: only when the rule names a limit, a deadline, an approval or a condition, and the page nowhere says what happens on the other side of it (over the limit, after the deadline, approval refused, condition not met): that missing answer as one short question. Otherwise empty.
+- Every sentence that states a step or a rule belongs in one node or one rule. Leave out background, reasons and definitions.
+- Add nothing the page does not say: no usual practice, no implied step, no order the page does not give. Things the page lists without saying when they happen are rules, not steps.
+
+PAGE {doc}
+
+{page}"""
+RED = '#d93f33'
+plain = lambda s: norm(s.replace('_', ' '))
+rule_said = lambda r: ' '.join([r['who']]+[r['verb']]*(r['verb'] != 'does')+[r['what'][:1].lower()+r['what'][1:]])
+
+def draw_schema():
+    node = obj(id=STR, kind=enum('start', 'step', 'decision', 'end'), text=STR, words=STR)
+    flow = obj(title=STR, nodes=arr(node), edges=arr(obj(**{'from': STR, 'to': STR, 'label': STR})), gaps=arr(obj(after=STR, label=STR, question=STR)))
+    return obj(flows=arr(flow), rules=arr(obj(who=STR, verb=enum('must', 'must not', 'should', 'may', 'does'), what=STR, limit=STR, words=STR, open=STR)))
+
+def draw_errors(x, page):
+    """Every box and rule must rest on words that are in the page, and every box must be joined to another."""
+    P = f' {plain(page)} '
+    for item in x['rules']+[n for f in x['flows'] for n in f['nodes']]:
+        w = plain(item['words'])
+        if not w or f' {w} ' not in P: return f'`words` must be copied exactly from the page, and this is not in it: {item["words"][:100]}'
+        if len(w.split()) > 80: return f'`words` is too long; give only the sentence it rests on: {item["words"][:60]}'
+    for f in x['flows']:
+        ids = [n['id'] for n in f['nodes']]; ends = [e[k] for e in f['edges'] for k in ('from', 'to')]
+        if len(ids) < 2 or len(ids) != len(set(ids)): return f'flow "{f["title"]}" needs two or more nodes, each with its own id'
+        odd = [i for i in ends+[g['after'] for g in f['gaps']] if i not in ids]
+        if odd: return f'flow "{f["title"]}" uses node ids it does not have: {odd[:8]}'
+        lone = [i for i in ids if i not in ends]
+        if lone: return f'flow "{f["title"]}" has nodes joined to nothing: {lone[:8]}'
+        for n in f['nodes']:
+            if n['kind'] == 'decision' and sum(e['from'] == n['id'] for e in f['edges'])+sum(g['after'] == n['id'] for g in f['gaps']) < 2:
+                return f'the decision "{n["text"]}" has one way out: add the other branch if the page gives it, or a gap if the page does not say'
+
+def unshown(page, words):
+    """Sentences of the page that no box or rule rests on."""
+    parts = [(s, l.lstrip().startswith('#')) for l in page.splitlines() for s in re.split(r'(?<=[.!?])\s+', l) if plain(s)]
+    used = [' '+plain(w)+' ' for w in words]; out = []; at = 0; P = ' '+' '.join(plain(s) for s, _ in parts)+' '
+    hits = [(m.start(), m.start()+len(u)-2) for u in used for m in re.finditer(re.escape(u), P)]
+    for s, heading in parts:
+        end = at+len(plain(s))+1
+        if not heading and len(plain(s).split()) >= 4 and not s.rstrip().endswith(':') and not any(a < end and b > at for a, b in hits): out.append(re.sub(r'^\s*([-*]|\d+[.)])\s+', '', s).strip())
+        at = end
+    return out
+
+def mermaid(f, k):
+    def label(s, width=22):
+        s = re.sub(r'^\s*([-*]|\d+[.)])\s+', '', ' '.join(s.split()))
+        for a, b in (('#', '#35;'), ('&', '#amp;'), ('"', '#quot;'), ('<', '#lt;'), ('>', '#gt;'), ('`', "'")): s = s.replace(a, b)
+        return '<br/>'.join(textwrap.wrap(s, width, break_long_words=False)) or ' '
+    ids = {n['id']: f'f{k}n{i}' for i, n in enumerate(f['nodes'])}; shape = {'start': '(["{}"])', 'end': '(["{}"])', 'step': '["{}"]', 'decision': '{{"{}"}}'}
+    out = ['flowchart TD']+['  '+ids[n['id']]+shape[n['kind']].format(label(n['text'])) for n in f['nodes']]
+    out += [f"  {ids[e['from']]} -->"+(f'|"{label(e["label"])}"|' if e['label'].strip() else '')+f" {ids[e['to']]}" for e in f['edges']]
+    for i, g in enumerate(f['gaps']):
+        out += [f'  f{k}g{i}["{label("Not written: "+g["question"])}"]:::gap', f"  {ids[g['after']]} -.->"+(f'|"{label(g["label"])}"|' if g['label'].strip() else '')+f' f{k}g{i}']
+    if f['gaps']: out += [f'  classDef gap fill:none,stroke:{RED},color:{RED},stroke-dasharray:5 4', '  linkStyle '+','.join(str(len(f['edges'])+i) for i in range(len(f['gaps'])))+f' stroke:{RED}']
+    return '\n'.join(out)
+
+def drawing(name, x, missing):
+    """The drawing as blocks: headings, text, Mermaid flows, lists and tables."""
+    b = [('h1', 'Drawing of '+name), ('p', f"Made by a model from {name} on {time.strftime('%Y-%m-%d')}. Each solid box and each rule rests on words of the policy, listed under \"Where each one comes from\". "
+        'Dashed red boxes are paths the policy opens and does not finish. A model chose the boxes and their order, so check them against the policy before relying on the drawing.')]
+    for k, f in enumerate(x['flows']):
+        text = {n['id']: n['text'] for n in f['nodes']}
+        b += [('h2', f['title']), ('mermaid', mermaid(f, k))]
+        if f['gaps']: b += [('p', 'Not written in the policy:'), ('ul', [f'After "{text[g["after"]]}"'+(f' ({g["label"]})' if g['label'].strip() else '')+': '+g['question'] for g in f['gaps']])]
+    if x['rules']:
+        ask = any(r['open'].strip() for r in x['rules'])   # the last column only when some rule leaves a case unfinished
+        b += [('h2', 'Rules with no order' if x['flows'] else 'Rules'), ('table', ['Who', 'Must, should, may or does', 'What', 'Limit or condition']+['Not written']*ask, [[r['who'], r['verb'], r['what'], r['limit']]+[r['open']]*ask for r in sorted(x['rules'], key=lambda r: r['who'].lower())])]
+    if not x['flows'] and not x['rules']: b += [('p', 'No steps or rules were found in this policy.')]
+    b += [('h2', 'Where each one comes from'), ('table', ['Box or rule', 'Words of the policy'], [[n['text'], n['words']] for f in x['flows'] for n in f['nodes']]+[[rule_said(r), r['words']] for r in x['rules']])]
+    b += [('h2', 'Sentences of the policy that are not shown'), ('p', 'Background and definitions are left out on purpose. Check that no step or rule is in this list.'), ('ul', missing)] if missing else [('p', 'Every sentence of the policy is shown above.')]
+    return b
+
+def as_md(blocks):
+    cell = lambda s: ' '.join(str(s).replace('|', '/').split()); out = []
+    for kind, *v in blocks:
+        if kind in ('h1', 'h2'): out += ['#'*int(kind[1])+' '+v[0], '']
+        elif kind == 'p': out += [v[0], '']
+        elif kind == 'mermaid': out += ['```mermaid', v[0], '```', '']
+        elif kind == 'ul': out += ['- '+' '.join(i.split()) for i in v[0]]+['']
+        else: out += ['| '+' | '.join(v[0])+' |', '|'+'---|'*len(v[0])]+['| '+' | '.join(map(cell, r))+' |' for r in v[1]]+['']
+    return '\n'.join(out)
+
+PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>
+body {{ margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1b2632; background: #f4f5f7; }}
+main {{ max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }}
+h1 {{ font-size: 26px; }} h2 {{ font-size: 19px; margin-top: 36px; }} p, li {{ max-width: 70ch; }}
+.mermaid {{ background: #fff; border: 1px solid #c9d0d8; border-radius: 6px; padding: 16px; overflow-x: auto; text-align: center; }}
+.offline {{ display: none; color: #b3261e; }} .nodraw .offline {{ display: block; }} .nodraw .mermaid {{ text-align: left; font: 13px/1.4 ui-monospace, monospace; white-space: pre; }}
+table {{ border-collapse: collapse; background: #fff; }} th, td {{ border: 1px solid #c9d0d8; padding: 6px 10px; text-align: left; vertical-align: top; }}
+.wide {{ overflow-x: auto; }}
+</style></head><body><main>
+<p class="offline">The drawing could not be loaded, so its text is shown in its place. It needs internet access to cdn.jsdelivr.net. The same drawing is in the .md file next to this one.</p>
+{body}
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
+<script>if (window.mermaid) mermaid.initialize({{startOnLoad: true, securityLevel: 'strict', theme: 'neutral'}}); else document.body.classList.add('nodraw');</script>
+</body></html>
+"""
+
+def as_html(blocks):
+    e = lambda s: html.escape(str(s)); out = []
+    for kind, *v in blocks:
+        if kind in ('h1', 'h2', 'p'): out.append(f'<{kind}>{e(v[0])}</{kind}>')
+        elif kind == 'mermaid': out.append(f'<pre class="mermaid">{e(v[0])}</pre>')
+        elif kind == 'ul': out.append('<ul>'+''.join(f'<li>{e(i)}</li>' for i in v[0])+'</ul>')
+        else: out.append('<div class="wide"><table><tr>'+''.join(f'<th>{e(h)}</th>' for h in v[0])+'</tr>'+''.join('<tr>'+''.join(f'<td>{e(c)}</td>' for c in r)+'</tr>' for r in v[1])+'</table></div>')
+    return PAGE.format(title=e(blocks[0][1]), body='\n'.join(out))
+
 # ---------- commands ----------
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts', 'draft')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
+    ap.add_argument('command', choices=('list', 'names', 'answer', 'conflicts', 'draft', 'diagram')); ap.add_argument('args', nargs='*'); ap.add_argument('--sample', action='store_true')
     ap.add_argument('--policies', type=Path); ap.add_argument('--results', type=Path); ap.add_argument('--skip', action='append', default=[]); a = ap.parse_args()
     src = a.policies or (HERE/'sample'/'policies' if a.sample else HERE/'policies'); res = a.results or (HERE/'results'/'sample' if a.sample else HERE/'results')
-    if a.args and a.command not in ('answer', 'draft'): ap.error(f'{a.command} takes no extra words')
+    if a.args and a.command not in ('answer', 'draft', 'diagram'): ap.error(f'{a.command} takes no extra words')
     fa, fd = res/'answers.json', res/'dictionary.json'; answers = read_json(fa, []); t = time.time()
     if a.command == 'answer':
         if len(a.args) not in (2, 3) or a.args[-1] not in ANSWERS: ap.error('answer needs a question number, or two names, and then one of: '+', '.join(ANSWERS))
@@ -391,6 +513,29 @@ async def main():
             print(f"\n- Draft: {x}\n- {y[0]}: {y[1]}\n- {c['explain']}")
         for k, v in unread.items(): print(f'NOT READ {k}: {v}')
         print(f'{time.time()-t:.0f} seconds, ${claude.cost:.2f} at list prices.'); return
+    if a.command == 'diagram':
+        want = {}
+        for arg in a.args:
+            f = next((p for p in (Path(arg), src/arg) if p.is_file()), None)
+            if not f: sys.exit(f'No file called {arg}. Policies: {list(docs)}')
+            got, bad = load(f.parent)
+            if f.name not in got: sys.exit(f'{arg} could not be read: {bad.get(f.name, "not a policy file")}')
+            today = sections(got[f.name]).get(TODAY) if f.suffix == '.md' else None   # of an interview draft, only what happens
+            want[f.name] = '\n'.join('- '+l for l in today) if today else got[f.name]
+        want = want or docs
+        if not want: sys.exit(f'Found no readable policies in {src}.')
+        claude = Claude(res/'cache'); await claude.ready()
+        async def one(name, page): return name, page, await claude.ask(DRAW.format(doc=name, page=page), draw_schema(), lambda x: draw_errors(x, page))
+        for name, page, x in await everything([one(k, v) for k, v in want.items()], 'drawings'):
+            missing = unshown(page, [i['words'] for i in x['rules']+[n for f in x['flows'] for n in f['nodes']]]); blocks = drawing(name, x, missing)
+            out = res/'diagrams'/re.sub(r'[^\w.-]+', '-', str(Path(name).with_suffix(''))); write(out.with_name(out.name+'.md'), as_md(blocks)); write(out.with_name(out.name+'.html'), as_html(blocks)); write(out.with_name(out.name+'.json'), x)
+            gaps = [(f, g) for f in x['flows'] for g in f['gaps']]; ropen = [r for r in x['rules'] if r['open'].strip()]
+            print(f"\n{name}: {plural(len(x['flows']), 'flow')}, {sum(len(f['nodes']) for f in x['flows'])} boxes, {plural(len(x['rules']), 'rule')}, {plural(len(gaps)+len(ropen), 'unfinished path')}, {plural(len(missing), 'sentence')} not shown. Open {out}.html")
+            for f, g in gaps: print(f"- Not written, after \"{next(n['text'] for n in f['nodes'] if n['id'] == g['after'])}\": {g['question']}")
+            for r in ropen: print(f"- Not written, for the rule \"{rule_said(r)}\": {r['open']}")
+        if not a.args:
+            for k, v in unread.items(): print(f'NOT READ {k}: {v}')
+        print(f'\n{time.time()-t:.0f} seconds, ${claude.cost:.2f} at list prices.'); return
     if n < 2: sys.exit(f'Found {n} readable policies in {src}; at least two are needed.')
     claude = Claude(res/'cache'); mark = hashlib.sha256(json.dumps([MODEL, docs]).encode()).hexdigest(); d = read_json(fd, None)
     if a.command == 'conflicts' and (not d or d['policies'] != mark): sys.exit('The policies are new or have changed. Run `names` first.')

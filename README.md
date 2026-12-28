@@ -1,6 +1,6 @@
 # Policy check
 
-Reads a folder of company policies, or interviews you to write one. It finds:
+Reads a folder of company policies, interviews you to write one, or draws one. It finds:
 
 - **Names that may mean the same thing,** such as one team called two different things. You answer a short list of questions, once.
 - **Rules that conflict,** with both sentences quoted side by side.
@@ -9,18 +9,28 @@ Reads a folder of company policies, or interviews you to write one. It finds:
 
 You need git, Python 3.9 or later, and Claude Code signed in to the account you want to use.
 
-1. Try the made-up sample first. In this folder, start `claude` and type `/check-policies sample`. It takes about a minute. It should ask whether the platform team and the infrastructure group are the same, or join them and ask you to confirm. Then it should find one conflict: 15 or 30 minutes to acknowledge a page.
+1. Try the made-up sample first. In this folder, start `claude` and type `/ws-check-policies sample`. It takes about a minute. It should ask whether the platform team and the infrastructure group are the same, or join them and ask you to confirm. Then it should find one conflict: 15 or 30 minutes to acknowledge a page.
 2. Copy your policies into `policies/`. Word (.docx), PDF, web page, Markdown and text files work. PDF needs the `pdftotext` program.
-3. Type `/check-policies` and answer the questions.
+3. Type `/ws-check-policies` and answer the questions.
 4. Read `results/report.md`. The names are in `results/dictionary.md`.
 
 Start with about 20 policies. In a test, 20 pages of about 530 words took about 3 minutes, plus the questions, and $7 to $9 at list prices. Every policy is read against every other, so 40 policies cost about four times as much. The tool shows an estimate before it starts.
 
 ## No policy yet? Use the interview
 
-Type `/interview PPP on-call`, using the name of your process. Describe what happens in your own words, or paste what you have. Claude writes a one-page draft, then asks up to five questions about situations the draft does not cover. You can stop at any point.
+Type `/ws-interview PPP on-call`, using the name of your process. Describe what happens in your own words, or paste what you have. Claude writes a one-page draft, then asks up to five questions about situations the draft does not cover. You can stop at any point.
 
 You get `drafts/NAME.md`: what happens today, conflicts with your other policies, what you did not know, and what was not asked. It is one person's account, so someone with authority still has to approve it. The `.notes.json` file next to it records the words each line came from, and the tool refuses a line without them.
+
+## See a policy as a drawing
+
+Type `/ws-diagram on-call.md`, or `/ws-diagram all`. For each policy you get `results/diagrams/NAME.html`, which opens in a browser and needs internet access to draw, and `NAME.md`, which holds the same drawing as text that GitHub and GitLab show as a picture.
+
+- **Steps that happen in order** become a flow. Each box rests on the policy's own words, listed under the drawing.
+- **Rules with no order** become a table: who, must or may, what, and the limit. A policy that is only a list of rules gets the table alone.
+- **Paths the policy opens and does not finish** are dashed red boxes, such as a request that is refused, or a limit with nothing said about going over it.
+
+About 10 cents and a few seconds for a page of 500 words.
 
 ## Where the text goes
 
@@ -30,6 +40,7 @@ The policies are sent to Claude, through the account Claude Code is signed in to
 
 - It does not look for contradictions inside one policy, missing steps, or rules that are wrong.
 - The interview can miss gaps. In eight mock interviews it invented nothing and kept every fact, but about one in six of the gaps and extra details planted for it to find never reached the page. Have a second person who does the work read the draft.
+- The drawing can be wrong or incomplete. The tool checks each box and rule against the policy's words, but the arrows are a model's reading. On 20 public policy pages, a second reading by a model judged 4 of 629 boxes, arrows and rules wrong (all four were arrows), 2 of 70 unfinished paths wrongly raised, and 6 steps or rules left out. Of 17 gaps planted by deleting a sentence, it flagged 7 in one run and 10 in another, so a drawing with no dashed boxes does not show that the policy is complete.
 - It can miss conflicts. In tests with 24 planted conflicts it found 22 or 23, with no false alarms on 12 harmless restatements. Real conflicts are probably harder.
 - A model does the reading. Check each quote in its policy before acting on it.
 

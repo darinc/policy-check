@@ -1,5 +1,5 @@
 ---
-name: check-policies
+name: ws-check-policies
 description: Check a folder of company policies for names that may mean the same thing and for rules that conflict. Use when asked to check, compare or test the policies.
 argument-hint: "[sample]"
 ---

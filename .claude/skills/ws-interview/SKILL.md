@@ -1,5 +1,5 @@
 ---
-name: interview
+name: ws-interview
 description: Interview a person about how a process works and write it up as a one-page policy draft. Use when someone wants to write, capture or describe a policy or process.
 argument-hint: "[process, such as PPP on-call]"
 ---
